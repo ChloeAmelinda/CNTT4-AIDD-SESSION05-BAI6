@@ -73,7 +73,13 @@ createServer(async (request, response) => {
       return send(response, 400, {error: 'Thông tin chưa hợp lệ'});
     }
     const {startTime, endTime} = body || {};
-    if (!startTime || !endTime || endTime <= startTime) {
+    if (
+      typeof startTime !== 'string' ||
+      typeof endTime !== 'string' ||
+      !startTime ||
+      !endTime ||
+      endTime <= startTime
+    ) {
       return send(response, 400, {error: 'Thông tin chưa hợp lệ'});
     }
     const existing = db
@@ -88,8 +94,30 @@ createServer(async (request, response) => {
     if (clash) {
       return send(response, 409, {error: 'Phòng đã có người đặt trong giờ này'});
     }
-    db.prepare('UPDATE bookings SET start_time = ?, end_time = ? WHERE id = ?').run(startTime, endTime, id);
-    const booking = db.prepare(`${BOOKING_SELECT} WHERE b.id = ?`).get(id);
+    let newId;
+    db.exec('BEGIN');
+    try {
+      const cancelled = db
+        .prepare('UPDATE bookings SET cancelled_at = ? WHERE id = ? AND cancelled_at IS NULL')
+        .run(new Date().toISOString(), id);
+      if (cancelled.changes === 0) {
+        db.exec('ROLLBACK');
+        return send(response, 404, {error: 'Không tìm thấy'});
+      }
+      const inserted = db
+        .prepare('INSERT INTO bookings (room_id, owner, title, date, start_time, end_time, cancelled_at) VALUES (?, ?, ?, ?, ?, ?, NULL)')
+        .run(existing.room_id, existing.owner, existing.title, existing.date, startTime, endTime);
+      newId = Number(inserted.lastInsertRowid);
+      db.exec('COMMIT');
+    } catch {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // Ignore rollback errors if no active transaction
+      }
+      return send(response, 500, {error: 'Không thể đổi giờ'});
+    }
+    const booking = db.prepare(`${BOOKING_SELECT} WHERE b.id = ?`).get(newId);
     return send(response, 200, {ok: true, booking});
   }
   return send(response, 404, {error: 'Không tìm thấy'});
